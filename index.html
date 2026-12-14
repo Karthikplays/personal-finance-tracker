@@ -109,6 +109,15 @@
       gap: 8px;
     }
 
+    .sync-status {
+      padding: 5px 8px;
+      border-radius: 999px;
+      background: var(--surface-2);
+      color: var(--muted);
+      font-size: 0.72rem;
+      white-space: nowrap;
+    }
+
     input, select, button {
       font-family: inherit;
       font-size: 0.86rem;
@@ -470,6 +479,8 @@
           <option value="£">£ GBP</option>
         </select>
         <button class="btn-ghost" id="themeToggle" title="Toggle Theme">Theme</button>
+        <span class="sync-status" id="syncStatus" role="status">Local only</span>
+        <button class="btn-ghost" id="repoSyncBtn" type="button">Connect GitHub</button>
         <button class="btn-ghost" id="loadDemoBtn">Demo Data</button>
         <button class="btn-ghost" id="exportJsonBtn">Backup</button>
         <button class="btn-ghost" id="importJsonBtn">Restore</button>
@@ -848,6 +859,7 @@
 
   <script>
     const STORAGE_KEY = 'pulsebudget_v1';
+    const API_BASE_URL = '';
 
     const CATEGORIES = {
       expense: [
@@ -889,6 +901,9 @@
     let currentTxType = 'expense';
     let categoryChartInstance = null;
     let trendChartInstance = null;
+    let remoteSyncReady = false;
+    let remoteSaveTimer = null;
+    let remoteSaveQueue = Promise.resolve();
 
     // Utilities
     function uid() {
@@ -949,6 +964,115 @@
 
     function saveState() {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      if (remoteSyncReady) scheduleRemoteSave();
+    }
+
+    function setSyncStatus(message) {
+      document.getElementById('syncStatus').textContent = message;
+    }
+
+    async function syncRequest(path, options = {}) {
+      const response = await fetch(`${API_BASE_URL}${path}`, {
+        credentials: 'include',
+        ...options,
+        headers: {
+          ...(options.body ? { 'Content-Type': 'application/json' } : {}),
+          ...options.headers
+        }
+      });
+      const text = await response.text();
+      let payload;
+      try {
+        payload = text ? JSON.parse(text) : {};
+      } catch {
+        throw new Error('The sync service returned an unreadable response.');
+      }
+      if (!response.ok) throw new Error(payload.error || `Sync request failed (${response.status}).`);
+      return payload;
+    }
+
+    function setStateFromRepository(remoteState) {
+      state = {
+        settings: { ...DEFAULT_STATE.settings, ...(remoteState.settings || {}) },
+        transactions: Array.isArray(remoteState.transactions) ? remoteState.transactions : [],
+        goals: Array.isArray(remoteState.goals) ? remoteState.goals : [],
+        subscriptions: Array.isArray(remoteState.subscriptions) ? remoteState.subscriptions : []
+      };
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      currencySelect.value = state.settings.currency;
+      document.documentElement.setAttribute('data-theme', state.settings.theme);
+      document.getElementById('monthlyBudgetInput').value = state.settings.monthlyBudget || '';
+      renderAll();
+    }
+
+    async function saveStateToRepository(snapshot) {
+      await syncRequest('/api/data', {
+        method: 'PUT',
+        body: JSON.stringify(snapshot)
+      });
+      setSyncStatus('Saved to private repo');
+    }
+
+    function scheduleRemoteSave() {
+      clearTimeout(remoteSaveTimer);
+      setSyncStatus('Saving to repo…');
+      remoteSaveTimer = setTimeout(() => {
+        const snapshot = JSON.stringify(state);
+        remoteSaveQueue = remoteSaveQueue
+          .then(() => saveStateToRepository(snapshot))
+          .catch(error => {
+            console.error('Finance data sync failed:', error);
+            if (error.message.includes('session expired') || error.message.includes('Sign in')) {
+              remoteSyncReady = false;
+              document.getElementById('repoSyncBtn').textContent = 'Connect GitHub';
+            }
+            setSyncStatus('Sync failed');
+            showToast(error.message);
+          });
+      }, 700);
+    }
+
+    async function initializeRepositorySync() {
+      const syncButton = document.getElementById('repoSyncBtn');
+      if (!API_BASE_URL) {
+        syncButton.disabled = true;
+        setSyncStatus('Sync setup required');
+        return;
+      }
+
+      const query = new URLSearchParams(window.location.search);
+      const syncError = query.get('sync_error');
+      if (syncError) {
+        setSyncStatus('Connection failed');
+        showToast(syncError);
+        history.replaceState(null, '', window.location.pathname);
+        return;
+      }
+
+      try {
+        setSyncStatus('Connecting…');
+        const session = await syncRequest('/api/session');
+        const remote = await syncRequest('/api/data');
+        if (remote.exists && remote.initialized !== false) {
+          setStateFromRepository(remote.state);
+          setSyncStatus(`Private repo · ${session.login}`);
+        } else {
+          await saveStateToRepository(state);
+          setSyncStatus(`Private repo · ${session.login}`);
+        }
+        remoteSyncReady = true;
+        syncButton.textContent = 'Disconnect';
+        if (query.get('sync') === 'connected') showToast('Private repository connected');
+        if (query.has('sync')) history.replaceState(null, '', window.location.pathname);
+      } catch (error) {
+        if (error.message.includes('Sign in')) {
+          setSyncStatus('Connect GitHub to sync');
+          return;
+        }
+        console.error('Could not initialize finance data sync:', error);
+        setSyncStatus('Sync unavailable');
+        showToast(error.message);
+      }
     }
 
     // DOM Initialization
@@ -964,6 +1088,25 @@
     currencySelect.value = state.settings.currency;
     document.documentElement.setAttribute('data-theme', state.settings.theme);
     document.getElementById('monthlyBudgetInput').value = state.settings.monthlyBudget || '';
+
+    document.getElementById('repoSyncBtn').addEventListener('click', async () => {
+      const button = document.getElementById('repoSyncBtn');
+      if (!API_BASE_URL) return;
+      if (!remoteSyncReady) {
+        window.location.assign(`${API_BASE_URL}/auth/login`);
+        return;
+      }
+      try {
+        await syncRequest('/auth/logout', { method: 'POST' });
+        remoteSyncReady = false;
+        button.textContent = 'Connect GitHub';
+        setSyncStatus('Local only');
+        showToast('Repository disconnected. Data remains in this browser.');
+      } catch (error) {
+        console.error('Could not disconnect repository sync:', error);
+        showToast(error.message);
+      }
+    });
 
     function populateCategorySelect() {
       const list = CATEGORIES[currentTxType];
@@ -1608,6 +1751,7 @@
     populateCategorySelect();
     populateFilterCategories();
     renderAll();
+    initializeRepositorySync();
   </script>
 </body>
 </html>

@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 1,
+  "updatedAt": null,
+  "state": {
+    "settings": {
+      "currency": "$",
+      "theme": "light",
+      "monthlyBudget": 0
+    },
+    "transactions": [],
+    "goals": [],
+    "subscriptions": []
+  }
+}

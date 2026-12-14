@@ -1,0 +1,5 @@
+exclude:
+  - data/
+  - worker/
+  - wrangler.toml
+  - package.json

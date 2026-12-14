@@ -1,0 +1,11 @@
+name = "pulsebudget-private-sync"
+main = "worker/index.js"
+compatibility_date = "2026-12-14"
+workers_dev = true
+
+[vars]
+GITHUB_OWNER = "Karthikplays"
+GITHUB_REPO = "personal-finance-tracker"
+GITHUB_BRANCH = "main"
+FRONTEND_ORIGIN = "https://karthikplays.github.io"
+FRONTEND_URL = "https://karthikplays.github.io/personal-finance-tracker/"

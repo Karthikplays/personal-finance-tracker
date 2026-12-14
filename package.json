@@ -1,0 +1,8 @@
+{
+  "name": "pulsebudget-private-sync",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test"
+  }
+}
